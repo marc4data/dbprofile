@@ -48,7 +48,7 @@ def resolve_recursive(obj: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 class ConnectionConfig(BaseModel):
-    dialect: str  # "bigquery" | "duckdb" | "snowflake"
+    dialect: str  # "bigquery" | "duckdb" | "snowflake" | "sqlite"
     # BigQuery-specific
     project: str | None = None
     credentials_path: str | None = None
@@ -60,8 +60,8 @@ class ConnectionConfig(BaseModel):
     private_key_passphrase: str | None = None
     warehouse: str | None = None
     role: str | None = None
-    # DuckDB-specific
-    database_path: str | None = None   # path to .duckdb file; omit for in-memory
+    # DuckDB / SQLite — both are local file dialects (no auth)
+    database_path: str | None = None   # path to .duckdb / .db / .sqlite file
     # Generic DSN (postgres, mysql, etc.)
     dsn: str | None = None
 
@@ -78,6 +78,8 @@ class ConnectionConfig(BaseModel):
                 raise ValueError(
                     "connection.private_key_path or connection.password required for snowflake"
                 )
+        if self.dialect == "sqlite" and not self.database_path:
+            raise ValueError("connection.database_path is required for dialect=sqlite")
         return self
 
 

@@ -219,6 +219,9 @@ def _date_trunc_day(connector_type: str, col: str) -> str:
     """Dialect-aware DATE_TRUNC('day', col) — mirrors what dbprofile uses."""
     if connector_type == "bigquery":
         return f"DATE_TRUNC({col}, DAY)"
+    if connector_type == "sqlite":
+        # SQLite has no DATE_TRUNC; DATE() returns the day component.
+        return f"DATE({col})"
     # Snowflake + DuckDB share the standard 'day-first' signature.
     return f"DATE_TRUNC('day', {col})"
 

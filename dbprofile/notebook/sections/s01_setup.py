@@ -187,6 +187,8 @@ def _connector_block(*, cfg, schema_name: str, connector_type: str) -> str:
         return _bigquery_connector(cfg=cfg, schema_name=schema_name)
     if connector_type == "duckdb":
         return _duckdb_connector(cfg=cfg)
+    if connector_type == "sqlite":
+        return _sqlite_connector(cfg=cfg)
     return _generic_placeholder(connector_type=connector_type)
 
 
@@ -261,6 +263,20 @@ def _duckdb_connector(*, cfg) -> str:
     )
 
 
+def _sqlite_connector(*, cfg) -> str:
+    """SQLite: path from config, opened read-only via URI so the analyst can't
+    mutate the source data."""
+    db_path = cfg.connection.database_path or ""
+    return (
+        "# ── Connection (SQLite — read-only via URI) ──────────────────────────\n"
+        "import sqlite3\n"
+        "\n"
+        f"DATABASE_PATH = '{db_path}'\n"
+        "\n"
+        "_conn = sqlite3.connect(f'file:{DATABASE_PATH}?mode=ro', uri=True)"
+    )
+
+
 def _generic_placeholder(*, connector_type: str) -> str:
     return (
         f"# ── Connection ({connector_type}) ──────────────────────────────────\n"
@@ -290,6 +306,8 @@ def _sql_helper_block(*, connector_type: str) -> str:
         body = "    return _client.query(query).to_dataframe()"
     elif connector_type == "duckdb":
         body = "    return _conn.execute(query).fetchdf()"
+    elif connector_type == "sqlite":
+        body = "    return pd.read_sql_query(query, _conn)"
     else:
         body = "    raise NotImplementedError('sql() helper not wired')"
 

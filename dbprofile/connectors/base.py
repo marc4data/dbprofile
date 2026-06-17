@@ -174,6 +174,167 @@ ORDER BY ordinal_position
 
 
 # ---------------------------------------------------------------------------
+# SQLite connector (local-file dialect — no auth, single "main" schema)
+# ---------------------------------------------------------------------------
+
+class SQLiteConnector(BaseConnector):
+    """Profile a SQLite .db / .sqlite file via the stdlib sqlite3 module.
+
+    Local-file dialect like DuckDB but with several SQL-feature gaps that
+    require overriding the BaseConnector defaults:
+
+      - No TABLESAMPLE → sample_clause() always returns "" (full scan).
+        SQLite is local + typically small; sampling buys little.
+      - No DATE_TRUNC  → use the built-in DATE(col) function.
+      - No PERCENTILE_CONT → window-function workaround using ROW_NUMBER()
+        over the ordered column. Requires SQLite 3.25+ (Python 3.11 ships
+        with SQLite 3.40+, so safe on modern Pythons).
+      - REGEXP is reserved syntax but no implementation by default →
+        register a Python function via conn.create_function('regexp', 2, …).
+      - No generate_series → recursive CTE for the date spine.
+      - No schemas (only the implicit "main") → get_schemas() returns
+        ["main"]; get_tables ignores the schema arg.
+    """
+    dialect = "sqlite"
+
+    def __init__(self, conn=None, database_path: str | None = None):
+        """Accept an open sqlite3.Connection (for tests), a file path,
+        or create an in-memory DB."""
+        import re as _re
+        import sqlite3
+
+        if conn is not None:
+            self._conn = conn
+        elif database_path:
+            # Open read-only via URI so we can never accidentally mutate
+            # the analyst's source data.
+            uri = f"file:{database_path}?mode=ro"
+            self._conn = sqlite3.connect(uri, uri=True)
+        else:
+            self._conn = sqlite3.connect(":memory:")
+
+        # Return rows as dicts via sqlite3.Row.
+        self._conn.row_factory = sqlite3.Row
+
+        # Register a Python-side REGEXP function so SQL like `col REGEXP '…'`
+        # works for FormatValidationCheck.
+        def _regexp(pattern: str, value) -> int:
+            if value is None:
+                return 0
+            try:
+                return 1 if _re.search(pattern, str(value)) else 0
+            except _re.error:
+                return 0
+
+        self._conn.create_function("regexp", 2, _regexp)
+
+    # ── Required abstract methods ────────────────────────────────────────
+
+    def execute(self, sql: str) -> list[dict[str, Any]]:
+        cur = self._conn.execute(sql)
+        return [dict(row) for row in cur.fetchall()]
+
+    def get_columns(self, table: str, schema: str) -> list[dict[str, Any]]:
+        # PRAGMA returns (cid, name, type, notnull, dflt_value, pk)
+        rows = self.execute(f"PRAGMA table_info({table})")
+        return [
+            {
+                "name": r["name"],
+                "data_type": r["type"] or "",      # SQLite columns may have no declared type
+                "is_nullable": not bool(r["notnull"]),
+                "ordinal_position": r["cid"],
+            }
+            for r in rows
+        ]
+
+    def get_tables(self, schema: str) -> list[str]:
+        # Filter out sqlite_* internal tables (sqlite_sequence, sqlite_master, …)
+        rows = self.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name"
+        )
+        return [r["name"] for r in rows]
+
+    def get_schemas(self) -> list[str]:
+        # SQLite has only the implicit 'main' schema (ATTACH adds more,
+        # but we don't use it). Hardcoded so the orchestrator's discovery
+        # path doesn't need a special case.
+        return ["main"]
+
+    # ── Dialect-specific SQL overrides ───────────────────────────────────
+
+    def qualified_table(self, table: str, schema: str, project: str | None = None) -> str:
+        # SQLite has no schema namespacing for the default DB — bare table
+        # names are unambiguous.
+        return table
+
+    def sample_clause(self, sample_rate: float) -> str:
+        # SQLite has no TABLESAMPLE. Local-file DBs are usually small
+        # enough that full scans are fine; sampling adds noise without
+        # meaningful speed-up.
+        return ""
+
+    def date_trunc_day(self, col: str) -> str:
+        return f"DATE({col})"
+
+    def percentile_sql(self, col: str, table_ref: str, percentiles: list[float]) -> str:
+        """Approximate percentiles via ROW_NUMBER + COUNT window functions.
+
+        SQLite lacks PERCENTILE_CONT, but row N of a sorted set where
+        N = round(p * total) gives the p-th percentile (nearest-rank
+        method, no interpolation). Wraps everything in a CTE so each
+        percentile is one subquery against the same ordering.
+        """
+        bits = []
+        for p in percentiles:
+            label = f"p{int(p * 100)}"
+            bits.append(
+                f"(SELECT v FROM ordered "
+                f"WHERE rn = MAX(1, CAST({p} * total AS INTEGER))) AS {label}"
+            )
+        select_clause = ",\n  ".join(bits)
+        return (
+            f"WITH ordered AS (\n"
+            f"  SELECT {col} AS v,\n"
+            f"         ROW_NUMBER() OVER (ORDER BY {col}) AS rn,\n"
+            f"         COUNT(*) OVER () AS total\n"
+            f"  FROM {table_ref}\n"
+            f"  WHERE {col} IS NOT NULL\n"
+            f")\n"
+            f"SELECT\n  {select_clause}\nFROM ordered LIMIT 1"
+        )
+
+    def regex_match(self, col: str, pattern: str) -> str:
+        # Uses the REGEXP function we registered in __init__.
+        # Escape single quotes in the pattern so the literal is valid SQL.
+        safe = pattern.replace("'", "''")
+        return f"{col} REGEXP '{safe}'"
+
+    def generate_date_spine(self, start: str, end: str, date_col: str, table_ref: str) -> str:
+        # Recursive CTE — SQLite doesn't have generate_series.
+        return f"""
+WITH RECURSIVE date_spine(d) AS (
+  SELECT DATE('{start}')
+  UNION ALL
+  SELECT DATE(d, '+1 day') FROM date_spine WHERE d < DATE('{end}')
+),
+daily AS (
+  SELECT {self.date_trunc_day(date_col)} AS d, COUNT(*) AS n
+  FROM {table_ref}
+  GROUP BY 1
+)
+SELECT ds.d, COALESCE(daily.n, 0) AS n
+FROM date_spine ds
+LEFT JOIN daily ON ds.d = daily.d
+ORDER BY 1
+"""
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+# ---------------------------------------------------------------------------
 # BigQuery connector (primary production dialect)
 # ---------------------------------------------------------------------------
 
@@ -473,6 +634,9 @@ def get_connector(config: "ProfileConfig") -> BaseConnector:
     if dialect == "duckdb":
         connector: BaseConnector = DuckDBConnector(database_path=config.connection.database_path)
 
+    elif dialect == "sqlite":
+        connector = SQLiteConnector(database_path=config.connection.database_path)
+
     elif dialect == "bigquery":
         connector = BigQueryConnector(
             project=config.connection.project,
@@ -496,7 +660,7 @@ def get_connector(config: "ProfileConfig") -> BaseConnector:
     else:
         raise ValueError(
             f"Unsupported dialect: '{dialect}'. "
-            "Supported dialects: bigquery, duckdb, snowflake"
+            "Supported dialects: bigquery, duckdb, snowflake, sqlite"
         )
 
     # Plumb sampling method from config into connector

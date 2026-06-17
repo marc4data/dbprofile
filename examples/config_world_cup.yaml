@@ -1,0 +1,32 @@
+# dbprofile — SQLite config for the World Cup 2026 project
+# No credentials needed — SQLite is a local file, opened read-only.
+#
+# Run:
+#   dbprofile run --config examples/config_world_cup.yaml \
+#     --project-dir /Users/marcalexander/projects/ai_orchestrator_claude/world_cup_soccer_2026
+
+connection:
+  dialect: sqlite
+  database_path: /Users/marcalexander/projects/ai_orchestrator_claude/world_cup_soccer_2026/data/worldcup.db
+
+scope:
+  schemas: [main]                  # SQLite has only the implicit "main" schema
+  tables:
+    - fixture
+    - load_run
+    - prediction
+    - standing
+    - team
+    - venue
+    - weather
+
+checks:
+  enabled: [all]
+  disabled: []
+  sample_rate: 1.0                 # 100% — SQLite is local + small, full scans are fast
+
+report:
+  output: ./reports/world_cup_profile.html
+  thresholds:
+    null_pct_warn: 10
+    null_pct_critical: 50
