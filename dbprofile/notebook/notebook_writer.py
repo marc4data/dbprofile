@@ -51,10 +51,13 @@ def write_notebook(
     out_dir: Path,
     table: str,
     *,
+    schema: str | None = None,
     force: bool = False,
     run_at: datetime | None = None,
 ) -> tuple[Path, WriteOutcome]:
-    """Write `nb` to `out_dir/eda_<table>_<date>.ipynb` with safety rails.
+    """Write `nb` to `out_dir/eda_<schema>_<table>_<date>.ipynb` with safety rails.
+
+    When `schema` is omitted the filename is `eda_<table>_<date>.ipynb`.
 
     Returns (path_actually_written, outcome). Always returns — never raises
     on collisions. Console messages are emitted via rich for analyst-modified
@@ -65,6 +68,10 @@ def write_notebook(
     # (e.g. Snowflake). The table identity inside the notebook (title,
     # metadata, SQL) keeps the original case.
     fname_table = table.lower()
+    # DuckDB/SQLite's default schema is the placeholder "main" — no signal,
+    # so it is left out of the filename.
+    if schema and schema.lower() != "main":
+        fname_table = f"{schema.lower()}_{fname_table}"
     canonical = out_dir / auto_name(fname_table, "ipynb", prefix="eda_", run_at=when)
 
     # Stamp metadata + hash before writing so the next run has something

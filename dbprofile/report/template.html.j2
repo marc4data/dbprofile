@@ -174,6 +174,14 @@ code,pre{font-family:"SF Mono","Fira Code",Consolas,monospace;font-size:11px}
 .brand small{display:block;font-size:10px;font-weight:400;color:#6c7086;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #sidebar nav{flex:1;padding:4px 0}
 
+/* Schema group headers (nav, scoreboard, sections) */
+.nav-schema-row{padding:7px 12px 4px;font-size:9px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:#89dceb;background:#16162a;border-bottom:1px solid #2a2a4a;border-top:1px solid #2a2a4a;cursor:pointer}
+.nav-schema-row small{color:#6c7086;font-weight:400;letter-spacing:.3px;margin-left:4px;text-transform:none}
+table.scoreboard-tbl tr.schema-row td{background:#e8eaf3;color:#1a1a2e;font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;padding:5px 8px;border-top:1px solid #ccd0dc;border-bottom:1px solid #ccd0dc}
+table.scoreboard-tbl tr.schema-row td small{color:#6c7086;font-weight:400;text-transform:none;letter-spacing:.2px;margin-left:6px}
+.schema-banner{margin:28px 20px 0;padding:10px 16px;background:#e8eaf3;color:#1a1a2e;border-left:5px solid #1a1a2e;border-radius:4px;font-size:14px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;scroll-margin-top:60px}
+.schema-banner small{color:#6c7086;font-weight:400;text-transform:none;letter-spacing:.2px;margin-left:8px;font-size:11px}
+
 /* Nav rows */
 .nav-table-row{border-bottom:1px solid #222244}
 .nav-table-header{display:flex;align-items:center;padding:5px 10px 5px 12px;gap:6px;cursor:pointer}
@@ -545,7 +553,9 @@ body.issues-only .table-section.all-ok{display:none}
       </span>
     </div>
 
-    {% for table in tables %}
+    {% for grp in schema_groups %}
+    <div class="nav-schema-row" onclick="jumpTo('schema-{{ grp.schema }}')">{{ grp.schema }}<small>{{ grp.tables|length }} table{{ '' if grp.tables|length == 1 else 's' }}</small></div>
+    {% for table in grp.tables %}
     {% set tc = tables_ctx[table] %}
     <div class="nav-table-row">
       <div class="nav-table-header" onclick="jumpTo('table-{{ table }}')">
@@ -561,6 +571,7 @@ body.issues-only .table-section.all-ok{display:none}
         </span>
       </div>
     </div>
+    {% endfor %}
     {% endfor %}
   </nav>
 </aside>
@@ -746,11 +757,15 @@ body.issues-only .table-section.all-ok{display:none}
         </tr>
       </thead>
       <tbody>
-        {% for table in tables %}
+        {% set ns = namespace(i=0) %}
+        {% for grp in schema_groups %}
+        <tr class="schema-row"><td colspan="{{ 7 + canonical_order|length }}">{{ grp.schema }}<small>{{ grp.tables|length }} table{{ '' if grp.tables|length == 1 else 's' }}</small></td></tr>
+        {% for table in grp.tables %}
+        {% set ns.i = ns.i + 1 %}
         {% set tc = tables_ctx[table] %}
         {% set tsc = score_color(tc.quality_score) %}
         <tr>
-          <td class="sb-num" data-val="{{ loop.index }}">{{ loop.index }}</td>
+          <td class="sb-num" data-val="{{ ns.i }}">{{ ns.i }}</td>
           <td class="sb-name" data-val="{{ table }}">
             <a href="#table-{{ table }}"
                onclick="jumpTo('table-{{ table }}'); return false;">{{ table }}</a>
@@ -773,13 +788,16 @@ body.issues-only .table-section.all-ok{display:none}
           {% endfor %}
         </tr>
         {% endfor %}
+        {% endfor %}
       </tbody>
     </table>
   </div>
 </div>
 
 <!-- ═══ PER-TABLE SECTIONS ═══════════════════════════════════════ -->
-{% for table in tables %}
+{% for grp in schema_groups %}
+<div id="schema-{{ grp.schema }}" class="schema-banner">Schema: {{ grp.schema }}<small>{{ grp.tables|length }} table{{ '' if grp.tables|length == 1 else 's' }}</small></div>
+{% for table in grp.tables %}
 {% set tc = tables_ctx[table] %}
 {% set sc = tc.severity_counts %}
 {% set has_issues = sc.critical > 0 or sc.warn > 0 %}
@@ -1628,6 +1646,7 @@ body.issues-only .table-section.all-ok{display:none}
 
 </div><!-- /.table-section -->
 {% endfor %}
+{% endfor %}
 
 <div style="height:60px"></div>
 </div><!-- /#main -->
@@ -1654,10 +1673,17 @@ function sortTable(th) {
   th.classList.add(dir === 1 ? 'sort-asc' : 'sort-desc');
 
   var tbody = table.querySelector('tbody');
-  var rows = Array.from(tbody.querySelectorAll('tr'));
+  var allRows = Array.from(tbody.querySelectorAll('tr'));
   var sevOrder = {critical:3, warn:2, ok:1, info:1, na:0};
 
-  rows.sort(function(a, b) {
+  // Schema header rows stay put; data rows sort within their own schema group.
+  var segments = [], cur = null;
+  allRows.forEach(function(r) {
+    if (r.classList.contains('schema-row')) { cur = {head: r, rows: []}; segments.push(cur); }
+    else { if (!cur) { cur = {head: null, rows: []}; segments.push(cur); } cur.rows.push(r); }
+  });
+
+  var cmpRows = function(a, b) {
     var aCell = a.querySelectorAll('td')[colIdx];
     var bCell = b.querySelectorAll('td')[colIdx];
     if (!aCell || !bCell) return 0;
@@ -1672,8 +1698,12 @@ function sortTable(th) {
       cmp = aVal.localeCompare(bVal);
     }
     return cmp * dir;
+  };
+  segments.forEach(function(seg) {
+    seg.rows.sort(cmpRows);
+    if (seg.head) tbody.appendChild(seg.head);
+    seg.rows.forEach(function(r) { tbody.appendChild(r); });
   });
-  rows.forEach(function(r) { tbody.appendChild(r); });
 }
 
 function initSortableTables() {

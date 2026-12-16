@@ -41,10 +41,11 @@ class NullDensityCheck(BaseCheck):
                 for s in _STRING_SENTINELS:
                     sentinel_cases.append(f"SUM(CASE WHEN {col_name} = {s} THEN 1 ELSE 0 END)")
             if self.is_temporal(dt):
-                # Use STRING (supported by BigQuery, Snowflake, DuckDB) rather
-                # than VARCHAR which BigQuery does not accept.
+                # The text type name differs per dialect — BigQuery rejects
+                # VARCHAR, Postgres rejects STRING — so let the connector spell
+                # the cast.
                 sentinel_cases.append(
-                    f"SUM(CASE WHEN CAST({col_name} AS STRING) = {_DATE_SENTINEL} "
+                    f"SUM(CASE WHEN {connector.cast_to_string(col_name)} = {_DATE_SENTINEL} "
                     f"THEN 1 ELSE 0 END)"
                 )
 

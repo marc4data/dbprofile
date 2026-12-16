@@ -115,7 +115,10 @@ def _write_notebooks_from_results(
             config=cfg,
             connector_type=connector_type,
         )
-        path, outcome = write_notebook(nb, out_dir, table, force=force, run_at=run_at)
+        path, outcome = write_notebook(
+            nb, out_dir, table,
+            schema=schema_map.get(table), force=force, run_at=run_at,
+        )
         console.print(f"  [green]{outcome:>30}[/green] → {path.name}")
 
 
@@ -455,7 +458,10 @@ def notebook(
             config=cfg,
             connector_type=connector_type,
         )
-        path, outcome = write_notebook(nb, out_dir, table, force=force, run_at=run_at)
+        path, outcome = write_notebook(
+            nb, out_dir, table,
+            schema=schema_map.get(table), force=force, run_at=run_at,
+        )
         console.print(f"  [green]{outcome:>30}[/green] → {path.name}")
 
 

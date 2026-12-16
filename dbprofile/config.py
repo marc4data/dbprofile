@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
@@ -11,7 +12,33 @@ import yaml
 from dotenv import load_dotenv
 from pydantic import BaseModel, field_validator, model_validator
 
-# Load .env file if present. No-op if the file doesn't exist.
+logger = logging.getLogger(__name__)
+
+# Load .env explicitly rather than letting load_dotenv() search upward.
+#
+# The bare search stops at the FIRST .env it finds walking up from this file,
+# which is dbprofile/dbprofile/.env — a location that is easy to create by
+# accident and that then silently shadows the repo-root .env. Credentials
+# added to the root file just never appear, and the failure surfaces much
+# later as a KeyError on an unrelated ${VAR}.
+#
+# Load order below is shadow-then-root with override=False, so the nearest
+# file still wins any key it defines (nothing that works today changes) while
+# the root file fills in everything the shadow copy is missing.
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_SHADOW_ENV = _PACKAGE_DIR / ".env"
+_ROOT_ENV = _PACKAGE_DIR.parent / ".env"
+ROOT_ENV_PATH = _ROOT_ENV   # public alias — generated notebooks use it as a credentials fallback
+
+if _SHADOW_ENV.exists():
+    logger.warning(
+        f"Found {_SHADOW_ENV} — this shadows the repo-root .env for any variable "
+        f"it defines. Consolidate credentials into {_ROOT_ENV} and delete it."
+    )
+    load_dotenv(_SHADOW_ENV)
+load_dotenv(_ROOT_ENV)
+# Final fallback: anything reachable by the usual upward search (e.g. running
+# from an installed wheel where neither path above exists).
 load_dotenv()
 
 
@@ -48,7 +75,7 @@ def resolve_recursive(obj: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 class ConnectionConfig(BaseModel):
-    dialect: str  # "bigquery" | "duckdb" | "snowflake"
+    dialect: str  # "bigquery" | "duckdb" | "postgres" | "snowflake" | "sqlite"
     # BigQuery-specific
     project: str | None = None
     credentials_path: str | None = None
@@ -60,9 +87,15 @@ class ConnectionConfig(BaseModel):
     private_key_passphrase: str | None = None
     warehouse: str | None = None
     role: str | None = None
-    # DuckDB-specific
-    database_path: str | None = None   # path to .duckdb file; omit for in-memory
-    # Generic DSN (postgres, mysql, etc.)
+    # DuckDB / SQLite — both are local file dialects (no auth)
+    database_path: str | None = None   # path to .duckdb / .db / .sqlite file
+    # PostgreSQL — network dialect, host/port/database/user/password.
+    # `user` and `password` above are shared with Snowflake.
+    host: str | None = None
+    port: int | None = None
+    database: str | None = None        # falls back to scope.database if unset
+    sslmode: str | None = None         # require / verify-full / etc. for cloud PG
+    # Generic DSN (postgres, mysql, etc.) — overrides the discrete parts above
     dsn: str | None = None
 
     @model_validator(mode="after")
@@ -77,6 +110,19 @@ class ConnectionConfig(BaseModel):
             if not self.private_key_path and not self.password:
                 raise ValueError(
                     "connection.private_key_path or connection.password required for snowflake"
+                )
+        if self.dialect == "sqlite" and not self.database_path:
+            raise ValueError("connection.database_path is required for dialect=sqlite")
+        if self.dialect in ("postgres", "postgresql") and not self.dsn:
+            # With a DSN everything is embedded in the URI; without one we need
+            # at least a host and a database to build the connection.
+            if not self.host:
+                raise ValueError(
+                    "connection.host (or connection.dsn) is required for dialect=postgres"
+                )
+            if not self.database:
+                raise ValueError(
+                    "connection.database (or connection.dsn) is required for dialect=postgres"
                 )
         return self
 

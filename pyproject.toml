@@ -33,10 +33,14 @@ dev = [
     "pytest-cov",
     "ruff",
     "duckdb>=0.9",
+    "psycopg[binary]>=3.1",
 ]
 snowflake = [
     "snowflake-connector-python>=3.0",
     "cryptography>=41.0",
+]
+postgres = [
+    "psycopg[binary]>=3.1",
 ]
 
 [project.scripts]

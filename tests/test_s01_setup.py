@@ -43,6 +43,16 @@ def _duckdb_cfg(path="./inputs/dev.duckdb"):
     )
 
 
+def _postgres_cfg(host="localhost", port=5432, database="cfdb", user="analyst",
+                  sslmode=None):
+    return SimpleNamespace(
+        connection=SimpleNamespace(dialect="postgres", host=host, port=port,
+                                   database=database, user=user, sslmode=sslmode),
+        scope=SimpleNamespace(database=database, dataset=None, project=None,
+                              schemas=["public"]),
+    )
+
+
 def _strip_ipython_magics(src: str) -> str:
     """Remove %magic and %%magic lines so plain ast.parse() can validate."""
     return "\n".join(
@@ -137,6 +147,38 @@ class TestSnowflake:
         # Honors pre-set env vars (uses setdefault, not a forced overwrite)
         assert "os.environ.setdefault" in src
 
+    def test_passphrase_is_passed_to_key_loader(self):
+        src = _build_setup_source(
+            cfg=_snowflake_cfg(), schema_name="s", connector_type="snowflake",
+        )
+        assert "os.environ.get('SNOWFLAKE_PRIVATE_KEY_PASSPHRASE')" in src
+
+    def test_env_loader_precedence(self, tmp_path, monkeypatch):
+        """Shell env > project .env > dbprofile .env, decided per variable."""
+        from dbprofile.notebook.sections.s01_setup import _inline_dotenv
+
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".env").write_text("A=project\nB=project\n")
+        dbp = tmp_path / "dbprofile.env"
+        dbp.write_text("A=dbprofile\nB=dbprofile\nC='dbprofile'\n")
+
+        for k in "ABC":
+            monkeypatch.delenv(k, raising=False)
+        monkeypatch.setenv("A", "shell")
+        monkeypatch.chdir(project)
+
+        code = _inline_dotenv().replace(
+            "_DBPROFILE_ENV = Path(", f"_DBPROFILE_ENV = Path({str(dbp)!r}) or Path(",
+        )
+        exec(code, {})
+        import os
+        assert os.environ["A"] == "shell"       # already set → untouched
+        assert os.environ["B"] == "project"     # project beats dbprofile
+        assert os.environ["C"] == "dbprofile"   # fallback fills the gap, quotes stripped
+        for k in "ABC":
+            monkeypatch.delenv(k, raising=False)
+
     def test_key_pair_uses_pkcs8_der(self):
         src = _build_setup_source(
             cfg=_snowflake_cfg(),
@@ -199,20 +241,21 @@ class TestUnknownConnector:
         src = _build_setup_source(
             cfg=_duckdb_cfg(),
             schema_name="s",
-            connector_type="postgres",   # not supported
+            connector_type="mysql",   # not supported
         )
         assert "TODO" in src
-        assert "postgres" in src
+        assert "mysql" in src
 
 
 # ── The setup source must be valid Python (after stripping line-magics) ─────
 
 class TestSyntacticValidity:
-    @pytest.mark.parametrize("dialect", ["snowflake", "bigquery", "duckdb"])
+    @pytest.mark.parametrize("dialect", ["snowflake", "bigquery", "duckdb", "postgres"])
     def test_compiles(self, dialect):
         cfg = {"snowflake": _snowflake_cfg(),
                "bigquery":  _bigquery_cfg(),
-               "duckdb":    _duckdb_cfg()}[dialect]
+               "duckdb":    _duckdb_cfg(),
+               "postgres":  _postgres_cfg()}[dialect]
         src = _build_setup_source(cfg=cfg, schema_name="s", connector_type=dialect)
         # ast.parse can't handle %magics; strip them first.
         cleaned = _strip_ipython_magics(src)

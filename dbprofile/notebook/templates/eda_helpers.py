@@ -651,7 +651,8 @@ def _sort_group_values(df, group_field, hist_field, sort_order='desc', sort_by='
 def _draw_histogram(ax, df, hist_field, bins, color='#888888',
                     color_field=None, pct=False, title=None,
                     clip_min=None, clip_max=None,
-                    show_labels=False,
+                    show_labels=False, label_decimals=0,
+                    rwidth=1.0,
                     cumulative_line=False, cumulative_behind=True):
     """
     Draw a histogram on a single Axes, with optional out-of-range annotations,
@@ -670,6 +671,10 @@ def _draw_histogram(ax, df, hist_field, bins, color='#888888',
     clip_min           : annotate records below this value with count + boundary line
     clip_max           : annotate records above this value with count + boundary line
     show_labels        : if True, print the count/% on top of each bar
+    label_decimals     : decimal places shown on % labels (default 0 → "12%";
+                         set to 1 for "12.4%"). Ignored for raw-count labels.
+    rwidth             : bar width as fraction of bin width (default 1.0 = bars
+                         touch). Use rwidth=0.85 for a small gap between bars.
     cumulative_line    : if True, add a secondary y-axis (0–100%) with a running
                          cumulative % line (Pareto-style)
     cumulative_behind  : if True, cumulative line renders behind the bars (zorder=1).
@@ -682,7 +687,8 @@ def _draw_histogram(ax, df, hist_field, bins, color='#888888',
     all_data = df[hist_field].dropna()
     n_total  = len(all_data)
 
-    hist_kwargs = dict(bins=bins, edgecolor='#1a1a1a', linewidth=0.5)
+    hist_kwargs = dict(bins=bins, edgecolor='#1a1a1a', linewidth=0.5,
+                       rwidth=rwidth)
 
     if pct:
         total = len(all_data)
@@ -718,7 +724,7 @@ def _draw_histogram(ax, df, hist_field, bins, color='#888888',
         bin_centers = (bins[:-1] + bins[1:]) / 2
         for x, h in zip(bin_centers, bar_heights):
             if h > 0:
-                label_txt = f'{h:.0f}%' if pct else fmt_num(h)
+                label_txt = f'{h:.{label_decimals}f}%' if pct else fmt_num(h)
                 ax.text(x, h, label_txt, ha='center', va='bottom', fontsize=9)
 
     # ── Cumulative % line (Pareto) ────────────────────────────────────
@@ -2042,15 +2048,16 @@ def plot_distribution(df, field, bin_cnt=20, bin_incr=None,
                       height_ratio=(4, 1),
                       panel_width=None, panel_height=6.0):
     """
-    Combined histogram + box-whisker for a single numeric field.
+    Combined histogram + box-whisker for a single numeric field, with a
+    stats panel down the left side (n / MIN / percentiles / MAX).
 
-    Layout (shared x-axis):
-      ┌────────────────────────────┐
-      │      Histogram             │  ← 4/5 of height (configurable)
-      │      (vertical bars)       │
-      ├────────────────────────────┤
-      │  ▐████▌  Box-whisker       │  ← 1/5 of height
-      └────────────────────────────┘
+    Layout (shared x-axis on the right column):
+      ┌──────┬────────────────────────────┐
+      │      │      Histogram             │  ← 4/5 of height (configurable)
+      │stats │      (vertical bars)       │
+      │ 10%  ├────────────────────────────┤
+      │      │  ▐████▌  Box-whisker       │  ← 1/5 of height
+      └──────┴────────────────────────────┘
 
     The boxplot is forced horizontal so its value axis aligns with the
     histogram's x-axis. sharex links them — zooming one zooms both.
@@ -2107,13 +2114,57 @@ def plot_distribution(df, field, bin_cnt=20, bin_incr=None,
     eff_clip_max = clip_max if clip_max is not None else bin_max
 
     # ── Figure with GridSpec ──────────────────────────────────────────
+    # Left column (20%): stats panel — n, MIN, percentiles, MAX, top-down
+    # Right column (80%): histogram (top) + boxplot (bottom), shared x-axis
+    # wspace adds a visible gutter between the stats and the charts so the
+    # right-aligned numbers don't run up against the y-axis tick labels.
     pw = panel_width or CHART_WIDTH
     fig = plt.figure(figsize=(pw, panel_height), dpi=CHART_DPI)
-    gs  = fig.add_gridspec(2, 1, height_ratios=list(height_ratio),
-                           hspace=0.05)
+    gs  = fig.add_gridspec(2, 2,
+                           width_ratios=[2, 8],
+                           height_ratios=list(height_ratio),
+                           hspace=0.05, wspace=0.10)
 
-    ax_hist = fig.add_subplot(gs[0])
-    ax_box  = fig.add_subplot(gs[1], sharex=ax_hist)
+    ax_stats = fig.add_subplot(gs[:, 0])    # spans both rows on the left
+    ax_hist  = fig.add_subplot(gs[0, 1])
+    ax_box   = fig.add_subplot(gs[1, 1], sharex=ax_hist)
+
+    # ── Stats panel (left) ────────────────────────────────────────────
+    stats_data = df[field].dropna()
+    n = len(stats_data)
+    ax_stats.set_axis_off()
+
+    if n > 0:
+        pcts = stats_data.quantile([0.02, 0.05, 0.25, 0.50, 0.75, 0.95, 0.98])
+        rows = [
+            ('n',   f'{n:,}'),
+            ('MIN', _fmt_stat(stats_data.min())),
+            ('P02', _fmt_stat(pcts.iloc[0])),
+            ('P05', _fmt_stat(pcts.iloc[1])),
+            ('P25', _fmt_stat(pcts.iloc[2])),
+            ('P50', _fmt_stat(pcts.iloc[3])),
+            ('P75', _fmt_stat(pcts.iloc[4])),
+            ('P95', _fmt_stat(pcts.iloc[5])),
+            ('P98', _fmt_stat(pcts.iloc[6])),
+            ('MAX', _fmt_stat(stats_data.max())),
+        ]
+        # Compact top-anchored table — fixed line spacing keeps rows close
+        # together regardless of panel_height (the bottom of the panel stays
+        # empty rather than stretching the rows out to fill it).
+        y_top  = 0.96
+        y_step = 0.055
+        for i, (label, val) in enumerate(rows):
+            y = y_top - i * y_step
+            ax_stats.text(0.05, y, label,
+                          fontsize=FONT_TICK, fontweight='bold',
+                          family='monospace',
+                          transform=ax_stats.transAxes,
+                          ha='left', va='top')
+            ax_stats.text(0.95, y, val,
+                          fontsize=FONT_TICK,
+                          family='monospace',
+                          transform=ax_stats.transAxes,
+                          ha='right', va='top')
 
     # ── Top: histogram ────────────────────────────────────────────────
     _draw_histogram(ax_hist, df, field, bins, color='#888888',
@@ -2129,10 +2180,11 @@ def plot_distribution(df, field, bin_cnt=20, bin_incr=None,
     sub_parts = [f'n={n_bins}', f'incr={incr_str}',
                  f'min={fmt_num(bins[0])}', f'max={fmt_num(bins[-1])}']
     subtitle_str = '  |  '.join(sub_parts)
-    ax_hist.set_title(f'{title_str}\n', fontsize=TITLE_SM, pad=2)
-    # Subtitle as smaller text just below the title
-    ax_hist.text(0.5, 1.0, subtitle_str, transform=ax_hist.transAxes,
-                 ha='center', va='top', fontsize=TITLE_SM - 2, color='#666')
+    # Title sits high (pad=22pt) so the subtitle has room to slot in below it,
+    # both above the axes top edge — neither overlaps the histogram bars.
+    ax_hist.set_title(title_str, fontsize=TITLE_SM, fontweight='bold', pad=22)
+    ax_hist.text(0.5, 1.02, subtitle_str, transform=ax_hist.transAxes,
+                 ha='center', va='bottom', fontsize=TITLE_SM - 2, color='#666')
 
     # Hide x-axis on histogram — the boxplot below shows it
     plt.setp(ax_hist.get_xticklabels(), visible=False)

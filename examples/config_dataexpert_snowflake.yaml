@@ -1,0 +1,41 @@
+# dbprofile — Snowflake config
+# Credentials loaded from environment variables — never hardcode them here.
+# Copy .env.example to .env and add the DATAEXPERT_SNOWFLAKE_* variables.
+
+connection:
+  dialect: snowflake
+  account: "${SNOWFLAKE_ACCOUNT}"
+  user: "${SNOWFLAKE_USER}"
+  private_key_path: "${SNOWFLAKE_PRIVATE_KEY_PATH}"
+  private_key_passphrase: "${SNOWFLAKE_PRIVATE_KEY_PASSPHRASE}"
+  warehouse: "${SNOWFLAKE_WAREHOUSE}"
+  role: "${SNOWFLAKE_ROLE}"
+
+scope:
+  database: dataexpert_student                # TODO: bootcamp database name
+  schemas: [festival_booking, festival_cashless, festival_ticketing]
+  exclude_tables: []
+
+checks:
+  enabled: [all]
+  disabled: []
+  sample_rate: 1                    # 0 to 1 (1.0=100%º 
+
+report:
+  output: ./reports/dataexpert_profile.html
+  include: [tables, charts]
+  preview_rows: 15                     # max rows in Data Preview (default 25)
+  thresholds:
+    null_pct_warn: 1
+    null_pct_critical: 5
+    duplicate_pct_warn: 0.001
+    duplicate_pct_critical: 0.01
+    outlier_pct_warn: 1
+    outlier_pct_critical: 5
+
+notebook:
+  sections:
+    dq_followup:
+      enabled: false
+      max_subsections: 15                        # cap; rest go into a summary table
+      skip_checks: [frequency_distribution]      # the noisy generic-handler ones
