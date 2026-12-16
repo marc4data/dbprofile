@@ -123,6 +123,9 @@ def _sample_clause(connector_type: str, pct: float) -> str:
         return f"TABLESAMPLE SYSTEM ({pct:.2f} PERCENT)"
     if connector_type == "duckdb":
         return f"USING SAMPLE {pct:.2f} PERCENT (BERNOULLI)"
+    if connector_type in ("postgres", "postgresql"):
+        # Postgres takes a bare numeric argument — no PERCENT keyword.
+        return f"TABLESAMPLE BERNOULLI ({pct:.2f})"
     return ""
 
 
@@ -138,6 +141,9 @@ def _table_ref(*, connector_type: str, table: str, schema_name: str, cfg) -> str
         return f"`{proj}.{ds}.{table}`"
     if connector_type == "duckdb":
         return f"{schema_name or 'main'}.{table}"
+    if connector_type in ("postgres", "postgresql"):
+        # Quoted so mixed-case identifiers survive Postgres's lowercase folding.
+        return f'"{schema_name or "public"}"."{table}"'
     return table
 
 
@@ -200,7 +206,10 @@ def _sample_df_source(
     if sample_clause:
         sql_body += f"\n        {sample_clause}"
     return (
-        f'TABLE_REF = "{table_ref}"\n'
+        # repr() rather than a hardcoded double-quoted literal — the Postgres
+        # table ref is itself double-quoted ("public"."games"), which would
+        # otherwise close the Python string early and emit invalid syntax.
+        f"TABLE_REF = {table_ref!r}\n"
         "\n"
         "if FORCE_RELOAD or 'sample_df' not in dir():\n"
         f'    sample_df = sql("""\n'

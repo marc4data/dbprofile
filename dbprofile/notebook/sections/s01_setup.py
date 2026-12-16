@@ -19,6 +19,10 @@ The connector setup branches on `cfg.connection.dialect`:
   duckdb     Hardcoded database_path from cfg. Read-only connection so
              the analyst can't accidentally mutate the dev seed.
 
+  postgres   Non-secret parts (host/port/database/user/schema) inline from
+             cfg; password from PGPASSWORD, else an interactive prompt.
+             Read-only session, search_path pinned via a libpq option.
+
 Why env vars (not the YAML values directly)?
   - notebooks get checked into git alongside other project artifacts.
     Hardcoded creds would leak. Env vars + .env keep secrets out of
@@ -157,27 +161,47 @@ def _reload_guard_block() -> str:
 # ── Connector-specific blocks ────────────────────────────────────────────────
 
 
-_INLINE_DOTENV = (
-    "# ── .env loader (inlined — no python-dotenv dependency) ──────────────\n"
-    "import os\n"
-    "from pathlib import Path\n"
-    "\n"
-    "def _load_env_file():\n"
-    "    \"\"\"Walk from cwd upward, parse the first .env we find into "
-    "os.environ.\n"
-    "    Skips comments + blank lines; respects pre-set env vars.\"\"\"\n"
-    "    for _parent in [Path.cwd(), *Path.cwd().parents]:\n"
-    "        _env = _parent / '.env'\n"
-    "        if _env.is_file():\n"
-    "            for _line in _env.read_text().splitlines():\n"
-    "                _line = _line.strip()\n"
-    "                if not _line or _line.startswith('#') or '=' not in _line:\n"
-    "                    continue\n"
-    "                _k, _, _v = _line.partition('=')\n"
-    '                os.environ.setdefault(_k.strip(), _v.strip().strip("\\"\'"))\n'
-    "            return\n"
-    "_load_env_file()"
-)
+def _inline_dotenv() -> str:
+    """Source for the notebook's inlined .env loader (no python-dotenv needed).
+
+    Precedence, first one to define a variable wins:
+      1. variables already in the environment (shell, direnv, Jupyter)
+      2. the nearest .env walking up from the notebook's working directory
+         (a project can override or supply its own credentials)
+      3. dbprofile's own .env, recorded here at generation time — this is
+         what lets a notebook saved into another project still connect.
+    """
+    from dbprofile.config import ROOT_ENV_PATH
+
+    return (
+        "# ── .env loader (inlined — no python-dotenv dependency) ──────────────\n"
+        "import os\n"
+        "from pathlib import Path\n"
+        "\n"
+        "# dbprofile's .env, recorded when this notebook was generated. Used only\n"
+        "# for variables the environment and the project's own .env don't define.\n"
+        f"_DBPROFILE_ENV = Path({str(ROOT_ENV_PATH)!r})\n"
+        "\n"
+        "def _load_env_file():\n"
+        "    \"\"\"Load the nearest project .env, then dbprofile's .env, into os.environ.\n"
+        "    Skips comments + blank lines; never overrides an already-set variable.\"\"\"\n"
+        "    _files = []\n"
+        "    for _parent in [Path.cwd(), *Path.cwd().parents]:\n"
+        "        if (_parent / '.env').is_file():\n"
+        "            _files.append(_parent / '.env')\n"
+        "            break\n"
+        "    _files.append(_DBPROFILE_ENV)\n"
+        "    for _env in _files:\n"
+        "        if not _env.is_file():\n"
+        "            continue\n"
+        "        for _line in _env.read_text().splitlines():\n"
+        "            _line = _line.strip()\n"
+        "            if not _line or _line.startswith('#') or '=' not in _line:\n"
+        "                continue\n"
+        "            _k, _, _v = _line.partition('=')\n"
+        "            os.environ.setdefault(_k.strip(), _v.strip().strip(\"\\\"'\"))\n"
+        "_load_env_file()"
+    )
 
 
 def _connector_block(*, cfg, schema_name: str, connector_type: str) -> str:
@@ -189,6 +213,8 @@ def _connector_block(*, cfg, schema_name: str, connector_type: str) -> str:
         return _duckdb_connector(cfg=cfg)
     if connector_type == "sqlite":
         return _sqlite_connector(cfg=cfg)
+    if connector_type in ("postgres", "postgresql"):
+        return _postgres_connector(cfg=cfg, schema_name=schema_name)
     return _generic_placeholder(connector_type=connector_type)
 
 
@@ -197,7 +223,7 @@ def _snowflake_connector(*, cfg, schema_name: str) -> str:
     database = (cfg.scope.database or "").upper()
     schema = (schema_name or "").upper()
     return (
-        f"{_INLINE_DOTENV}\n"
+        f"{_inline_dotenv()}\n"
         "\n"
         "# ── Connection (Snowflake — key-pair via .env) ───────────────────────\n"
         "import snowflake.connector\n"
@@ -227,7 +253,10 @@ def _snowflake_connector(*, cfg, schema_name: str) -> str:
         "    role        = os.environ.get('SNOWFLAKE_ROLE'),\n"
         "    database    = DATABASE,\n"
         "    schema      = SCHEMA,\n"
-        "    private_key = _load_private_key(os.environ['SNOWFLAKE_PRIVATE_KEY_PATH']),\n"
+        "    private_key = _load_private_key(\n"
+        "        os.environ['SNOWFLAKE_PRIVATE_KEY_PATH'],\n"
+        "        os.environ.get('SNOWFLAKE_PRIVATE_KEY_PASSPHRASE'),\n"
+        "    ),\n"
         ")"
     )
 
@@ -238,7 +267,7 @@ def _bigquery_connector(*, cfg, schema_name: str) -> str:
     # In BigQuery terminology, the "dataset" plays the role of schema.
     dataset = schema_name or cfg.scope.dataset or ""
     return (
-        f"{_INLINE_DOTENV}\n"
+        f"{_inline_dotenv()}\n"
         "\n"
         "# ── Connection (BigQuery — ADC or GOOGLE_APPLICATION_CREDENTIALS) ────\n"
         "from google.cloud import bigquery\n"
@@ -277,6 +306,57 @@ def _sqlite_connector(*, cfg) -> str:
     )
 
 
+def _postgres_connector(*, cfg, schema_name: str) -> str:
+    """Postgres: non-secret connection parts baked in, password from the env.
+
+    Host / port / database / user / search_path are not secrets — they go
+    inline so the notebook is self-describing. The password never touches the
+    notebook file: it comes from PGPASSWORD (libpq's standard variable), and
+    falls back to an interactive getpass prompt if that isn't set.
+    """
+    conn = cfg.connection
+    host = conn.host or ""
+    port = conn.port or 5432
+    database = conn.database or cfg.scope.database or ""
+    user = conn.user or ""
+    schema = schema_name or "public"
+    sslmode = conn.sslmode or ""
+    ssl_line = f"    sslmode  = '{sslmode}',\n" if sslmode else ""
+    return (
+        f"{_inline_dotenv()}\n"
+        "\n"
+        "# ── Connection (PostgreSQL — password via PGPASSWORD or prompt) ──────\n"
+        "import getpass\n"
+        "\n"
+        "import psycopg\n"
+        "from psycopg.rows import dict_row\n"
+        "\n"
+        f"HOST     = '{host}'\n"
+        f"PORT     = {port}\n"
+        f"DATABASE = '{database}'\n"
+        f"USER     = '{user}'\n"
+        f"SCHEMA   = '{schema}'\n"
+        "\n"
+        "_pw = os.environ.get('PGPASSWORD') or getpass.getpass(\n"
+        "    f'Password for {USER}@{HOST}/{DATABASE}: '\n"
+        ")\n"
+        "\n"
+        "_conn = psycopg.connect(\n"
+        "    host     = HOST,\n"
+        "    port     = PORT,\n"
+        "    dbname   = DATABASE,\n"
+        "    user     = USER,\n"
+        "    password = _pw,\n"
+        f"{ssl_line}"
+        "    # search_path as a libpq option so it survives for the whole\n"
+        "    # session — a plain SET would reset on the next commit/rollback.\n"
+        "    options  = f'-c search_path={SCHEMA},public',\n"
+        ")\n"
+        "# Read-only session — an EDA notebook should never mutate the source.\n"
+        "_conn.read_only = True"
+    )
+
+
 def _generic_placeholder(*, connector_type: str) -> str:
     return (
         f"# ── Connection ({connector_type}) ──────────────────────────────────\n"
@@ -308,6 +388,12 @@ def _sql_helper_block(*, connector_type: str) -> str:
         body = "    return _conn.execute(query).fetchdf()"
     elif connector_type == "sqlite":
         body = "    return pd.read_sql_query(query, _conn)"
+    elif connector_type in ("postgres", "postgresql"):
+        body = (
+            "    with _conn.cursor(row_factory=dict_row) as cur:\n"
+            "        cur.execute(query)\n"
+            "        return pd.DataFrame(cur.fetchall())"
+        )
     else:
         body = "    raise NotImplementedError('sql() helper not wired')"
 

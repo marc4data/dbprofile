@@ -12,7 +12,7 @@ Project-level instructions for Claude Code. Read this at the start of every sess
 - An optional Excel workbook (.xlsx) for manual EDA note-taking
 - An optional JSON export for downstream tooling or re-rendering reports without re-querying
 
-The tool supports Snowflake, BigQuery, and DuckDB connectors.
+The tool supports Snowflake, BigQuery, PostgreSQL, DuckDB, and SQLite connectors.
 
 ---
 
@@ -24,6 +24,7 @@ The tool supports Snowflake, BigQuery, and DuckDB connectors.
 |---|---|
 | `examples/config_snowflake.yaml` | Snowflake profiling (preferred) |
 | `examples/config.yaml` | BigQuery NYC Taxi public dataset |
+| `examples/config_postgresql_ncaa_football.yaml` | Local PostgreSQL (`cfdb` NCAA football data) |
 | `examples/config_dev.yaml` | Local DuckDB dev/test (run `scripts/seed_dev.py` first) |
 
 ---
@@ -66,7 +67,7 @@ dbprofile/
   config.py               # YAML loader, Pydantic models, ${ENV_VAR} resolution
   orchestrator.py          # Discovers tables/columns, fans out checks, collects results
   connectors/
-    base.py               # BaseConnector ABC + Snowflake/BigQuery/DuckDB implementations
+    base.py               # BaseConnector ABC + Snowflake/BigQuery/Postgres/DuckDB/SQLite implementations
   checks/
     base.py               # CheckResult dataclass + BaseCheck ABC
     schema_audit.py       # All-null column detection, column inventory

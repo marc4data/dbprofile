@@ -1,0 +1,50 @@
+# dbprofile — PostgreSQL config (NCAA football database)
+# Credentials loaded from environment variables — never hardcode them here.
+# Requires POSTGRES_NCAA_FOOTBALL_* variables in dbprofile/.env
+#
+# Instead of the discrete parts below you can supply a single connection URI:
+#   dsn: "${POSTGRES_NCAA_FOOTBALL_DSN}"   # postgresql://user:pw@host:5432/db
+
+connection:
+  dialect: postgres
+  host: "${POSTGRES_NCAA_FOOTBALL_HOST}"
+  port: "${POSTGRES_NCAA_FOOTBALL_PORT}"
+  database: "${POSTGRES_NCAA_FOOTBALL_DATABASE}"
+  user: "${POSTGRES_NCAA_FOOTBALL_USER}"
+  password: "${POSTGRES_NCAA_FOOTBALL_PASSWORD}"
+  # sslmode: require        # uncomment for managed/cloud Postgres (Supabase, RDS, Neon)
+
+scope:
+  database: "${POSTGRES_NCAA_FOOTBALL_DATABASE}"
+  schemas: [public]                  # null = discover all non-system schemas
+  exclude_tables: []
+  # The raw_* landing tables store whole API responses in a jsonb `content`
+  # column. Profiling them works, but sample_rows + frequency_distribution
+  # embed those documents verbatim and the HTML report balloons to ~500 MB.
+  # To profile just the modelled layer, swap exclude_tables for:
+  #   tables: [mart_data_freshness, mart_team_season_record]
+  # or list the raw_* tables under exclude_tables.
+
+checks:
+  enabled: [all]
+  disabled: []
+  sample_rate: .15                   # 0 to 1 (1.0 = 100%)
+
+report:
+  output: ./reports/ncaa_football_profile.html
+  include: [tables, charts]
+  preview_rows: 15                   # max rows in Data Preview (default 25)
+  thresholds:
+    null_pct_warn: 10
+    null_pct_critical: 50
+    duplicate_pct_warn: 0.001
+    duplicate_pct_critical: 0.01
+    outlier_pct_warn: 1
+    outlier_pct_critical: 5
+
+notebook:
+  sections:
+    dq_followup:
+      enabled: false
+      max_subsections: 15                        # cap; rest go into a summary table
+      skip_checks: [frequency_distribution]      # the noisy generic-handler ones

@@ -82,6 +82,12 @@ class BaseConnector(ABC):
         ]
         return f"SELECT {', '.join(select_parts)} FROM {table_ref}"
 
+    def cast_to_string(self, col: str) -> str:
+        """Cast a column to text for string comparisons (e.g. date sentinels)."""
+        # STRING is accepted by BigQuery, Snowflake, DuckDB and SQLite.
+        # Postgres is the odd one out and overrides this.
+        return f"CAST({col} AS STRING)"
+
     def regex_match(self, col: str, pattern: str) -> str:
         """Return a SQL expression that is TRUE when col matches pattern."""
         # Default: Postgres/DuckDB syntax
@@ -624,6 +630,184 @@ ORDER BY 1
 
 
 # ---------------------------------------------------------------------------
+# PostgreSQL connector
+# ---------------------------------------------------------------------------
+
+class PostgresConnector(BaseConnector):
+    """Profile a PostgreSQL database via psycopg 3.
+
+    The BaseConnector defaults were written against Postgres syntax, so this
+    class needs far fewer overrides than the other dialects. Inherited as-is:
+
+      - percentile_sql   PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY col)
+      - generate_date_spine  generate_series(...) + LEFT JOIN
+      - date_trunc_day   DATE_TRUNC('day', col)
+      - regex_not_match  NOT (col ~ '...')
+
+    Overridden:
+      - sample_clause    Postgres spells it TABLESAMPLE BERNOULLI (5.00) —
+                         no PERCENT keyword, unlike BigQuery.
+      - qualified_table  double-quoted schema.table so mixed-case identifiers
+                         survive Postgres's lowercase folding.
+      - regex_match      same `~` operator as the base, but escapes single
+                         quotes in the pattern.
+      - get_schemas      filters out pg_catalog / information_schema / pg_toast.
+
+    The session is opened read-only so profiling can never mutate the
+    analyst's source data — same guarantee as the DuckDB and SQLite
+    connectors.
+    """
+    dialect = "postgres"
+
+    def __init__(
+        self,
+        host: str | None = None,
+        port: int | str | None = None,
+        database: str | None = None,
+        user: str | None = None,
+        password: str | None = None,
+        sslmode: str | None = None,
+        dsn: str | None = None,
+        conn=None,
+    ):
+        """Accept an open psycopg connection (for tests), a full DSN/connection
+        URI, or discrete host/port/database/user/password parts."""
+        self._database = database
+
+        if conn is not None:
+            self._conn = conn
+        else:
+            import psycopg
+
+            if dsn:
+                self._conn = psycopg.connect(dsn)
+            else:
+                connect_kwargs: dict = {
+                    "host": host,
+                    "dbname": database,
+                    "user": user,
+                    "password": password,
+                }
+                if port:
+                    connect_kwargs["port"] = int(port)
+                if sslmode:
+                    connect_kwargs["sslmode"] = sslmode
+                # Drop unset keys so libpq falls back to its own defaults
+                # (PGHOST, ~/.pgpass, unix socket, etc.).
+                connect_kwargs = {k: v for k, v in connect_kwargs.items() if v is not None}
+                self._conn = psycopg.connect(**connect_kwargs)
+
+        # Autocommit so each statement stands alone. Without it psycopg wraps
+        # everything in one implicit transaction, and Postgres poisons that
+        # transaction after the first error — every later query then fails
+        # with "current transaction is aborted" even though it is perfectly
+        # valid. The orchestrator expects one bad check to be survivable, the
+        # way it is on the autocommit-style connectors.
+        try:
+            self._conn.autocommit = True
+        except Exception as exc:  # pragma: no cover - pooler-dependent
+            logger.debug(f"Postgres: could not enable autocommit ({exc})")
+
+        # Read-only session — profiling is a pure read workload, and this
+        # makes an accidental write impossible rather than merely unlikely.
+        try:
+            self._conn.read_only = True
+        except Exception as exc:  # pragma: no cover - pooler-dependent
+            logger.debug(f"Postgres: could not set read_only session ({exc})")
+
+        if self._database is None:
+            try:
+                self._database = self.execute("SELECT current_database() AS db")[0]["db"]
+            except Exception:  # pragma: no cover - defensive
+                pass
+
+        logger.info(f"Postgres: connected to {host or dsn or 'local'}/{self._database}")
+
+    # ── Required abstract methods ────────────────────────────────────────
+
+    def execute(self, sql: str) -> list[dict[str, Any]]:
+        from psycopg.rows import dict_row
+
+        with self._conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(sql)
+            if cur.description is None:   # statement returned no result set
+                return []
+            return list(cur.fetchall())
+
+    def get_columns(self, table: str, schema: str) -> list[dict[str, Any]]:
+        sql = f"""
+SELECT column_name AS name,
+       data_type,
+       (is_nullable = 'YES') AS is_nullable,
+       ordinal_position
+FROM information_schema.columns
+WHERE table_schema = {_pg_literal(schema)}
+  AND table_name   = {_pg_literal(table)}
+ORDER BY ordinal_position
+"""
+        return self.execute(sql)
+
+    def get_tables(self, schema: str) -> list[str]:
+        # BASE TABLE only, matching the other connectors. Views are excluded
+        # deliberately: Postgres rejects TABLESAMPLE against a view, so a
+        # sampled run would fail on them.
+        rows = self.execute(
+            "SELECT table_name FROM information_schema.tables "
+            f"WHERE table_schema = {_pg_literal(schema)} "
+            "AND table_type = 'BASE TABLE' "
+            "ORDER BY table_name"
+        )
+        return [r["table_name"] for r in rows]
+
+    def get_schemas(self) -> list[str]:
+        rows = self.execute(
+            "SELECT schema_name FROM information_schema.schemata "
+            "WHERE schema_name NOT IN ('information_schema') "
+            "AND schema_name NOT LIKE 'pg\\_%' "
+            "ORDER BY schema_name"
+        )
+        return [r["schema_name"] for r in rows]
+
+    # ── Dialect-specific SQL overrides ───────────────────────────────────
+
+    def qualified_table(self, table: str, schema: str, project: str | None = None) -> str:
+        # Quote both parts: Postgres folds unquoted identifiers to lowercase,
+        # so a table created as "GameStats" is unreachable without quotes.
+        return f'"{schema}"."{table}"'
+
+    def sample_clause(self, sample_rate: float) -> str:
+        if sample_rate >= 1.0:
+            return ""
+        pct = sample_rate * 100
+        # Postgres takes a bare numeric argument — "PERCENT" is a syntax error.
+        if self.sample_method == "system":
+            return f"TABLESAMPLE SYSTEM ({pct:.2f})"
+        return f"TABLESAMPLE BERNOULLI ({pct:.2f})"
+
+    def cast_to_string(self, col: str) -> str:
+        # Postgres has no STRING type — that spelling is a hard error.
+        return f"CAST({col} AS VARCHAR)"
+
+    def regex_match(self, col: str, pattern: str) -> str:
+        # POSIX regex operator. Escape single quotes so the literal stays valid.
+        safe = pattern.replace("'", "''")
+        return f"{col} ~ '{safe}'"
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _pg_literal(value: str) -> str:
+    """Render a Python string as a single-quoted Postgres literal.
+
+    Identifier names reach the information_schema queries from config and
+    catalog reads rather than end users, but doubling embedded quotes keeps
+    the generated SQL valid for odd-but-legal names.
+    """
+    return "'" + value.replace("'", "''") + "'"
+
+
+# ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
 
@@ -657,10 +841,21 @@ def get_connector(config: "ProfileConfig") -> BaseConnector:
             private_key_passphrase=config.connection.private_key_passphrase,
         )
 
+    elif dialect in ("postgres", "postgresql"):
+        connector = PostgresConnector(
+            host=config.connection.host,
+            port=config.connection.port,
+            database=config.connection.database or config.scope.database,
+            user=config.connection.user,
+            password=config.connection.password,
+            sslmode=config.connection.sslmode,
+            dsn=config.connection.dsn,
+        )
+
     else:
         raise ValueError(
             f"Unsupported dialect: '{dialect}'. "
-            "Supported dialects: bigquery, duckdb, snowflake, sqlite"
+            "Supported dialects: bigquery, duckdb, postgres, snowflake, sqlite"
         )
 
     # Plumb sampling method from config into connector

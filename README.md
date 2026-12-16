@@ -281,6 +281,7 @@ Helper files (`eda_helpers.py`, `eda_profile.py`, `eda_helpers_call_templates.py
 |---|---|---|---|
 | `examples/config_snowflake.yaml` | Snowflake | `Analytics` (all schemas) | **Preferred for Snowflake** — key-pair auth |
 | `examples/config.yaml` | BigQuery | NYC Taxi public dataset | Requires GCP credentials |
+| `examples/config_postgresql_ncaa_football.yaml` | PostgreSQL | Local `cfdb` | Host/port/user/password from `.env` |
 | `examples/config_dev.yaml` | DuckDB | Local `dev.duckdb` | Run `seed_dev.py` first |
 
 ---
@@ -346,8 +347,9 @@ The 5-character EDA sort key (e.g., `A1003`) lets you sort columns in your prefe
 |---------|--------|
 | Snowflake | Full support (primary) |
 | BigQuery | Full support |
+| PostgreSQL | Full support — `pip install "dbprofile[postgres]"` |
 | DuckDB | Full support (local dev/test) |
-| PostgreSQL | Planned |
+| SQLite | Full support (local file) |
 
 ---
 
