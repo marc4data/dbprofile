@@ -34,6 +34,26 @@ def _read(path: Path):
     return nbformat.read(path, as_version=4)
 
 
+# ── Schema in filename ───────────────────────────────────────────────────────
+
+class TestSchemaInFilename:
+    def test_schema_goes_between_eda_and_table(self, tmp_path, fixed_run_at):
+        path, _ = write_notebook(
+            _new_nb("x"), tmp_path, "TICKETS",
+            schema="FESTIVAL_TICKETING", run_at=fixed_run_at,
+        )
+        assert path.name == "eda_festival_ticketing_tickets_20260430.ipynb"
+
+    def test_same_table_in_two_schemas_does_not_collide(self, tmp_path, fixed_run_at):
+        a, _ = write_notebook(_new_nb("a"), tmp_path, "orders", schema="s1", run_at=fixed_run_at)
+        b, _ = write_notebook(_new_nb("b"), tmp_path, "orders", schema="s2", run_at=fixed_run_at)
+        assert a != b
+
+    def test_placeholder_main_schema_is_omitted(self, tmp_path, fixed_run_at):
+        path, _ = write_notebook(_new_nb("x"), tmp_path, "t", schema="main", run_at=fixed_run_at)
+        assert path.name == "eda_t_20260430.ipynb"
+
+
 # ── Branch 1: written_new ────────────────────────────────────────────────────
 
 class TestWrittenNew:

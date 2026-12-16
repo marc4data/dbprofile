@@ -660,7 +660,24 @@ def _build_report_context(
     exporters can reuse the same processing without re-running queries.
     """
     grouped = _group_results(results)
-    unique_tables = sorted(grouped.keys())
+
+    # Schema per table (first result wins) → ordered schema groups. Order
+    # follows config.scope.schemas when set, else alphabetical. Tables are
+    # then listed schema-by-schema so nav, scoreboard and sections all agree.
+    table_schema: dict[str, str] = {}
+    for r in results:
+        table_schema.setdefault(r.table, r.schema or "")
+    cfg_order = {s.lower(): i for i, s in enumerate(config.scope.schemas or [])}
+    schema_names = sorted(
+        set(table_schema.values()),
+        key=lambda s: (cfg_order.get(s.lower(), len(cfg_order)), s.lower()),
+    )
+    schema_groups = [
+        {"schema": sch,
+         "tables": sorted(t for t, ts in table_schema.items() if ts == sch)}
+        for sch in schema_names
+    ]
+    unique_tables = [t for g in schema_groups for t in g["tables"]]
     unique_columns = len({r.column for r in results if r.column})
 
     tables_ctx: dict[str, dict] = {}
@@ -722,6 +739,7 @@ def _build_report_context(
 
         tables_ctx[table] = {
             "name": table,
+            "schema": table_schema.get(table, ""),
             "row_count": row_count,
             "rows_sampled": rows_sampled,
             "col_count": len(schema_cols) or len(col_profiles),
@@ -773,6 +791,7 @@ def _build_report_context(
         "schema_display": schema_display,
         "role_display": role_display,
         "tables": unique_tables,
+        "schema_groups": schema_groups,
         "tables_ctx": tables_ctx,
         "canonical_order": CANONICAL_ORDER,
         "check_labels": CHECK_LABELS,
