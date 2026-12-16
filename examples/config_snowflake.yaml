@@ -18,7 +18,7 @@ scope:
 checks:
   enabled: [all]
   disabled: []
-  sample_rate: 0.10                  # 10% sample — adjust based on table sizes
+  sample_rate: .15                    # 0 to 1 (1.0=100%º 
 
 report:
   output: ./reports/analytics_profile.html
@@ -31,3 +31,10 @@ report:
     duplicate_pct_critical: 0.01
     outlier_pct_warn: 1
     outlier_pct_critical: 5
+
+notebook:
+  sections:
+    dq_followup:
+      enabled: false
+      max_subsections: 15                        # cap; rest go into a summary table
+      skip_checks: [frequency_distribution]      # the noisy generic-handler ones

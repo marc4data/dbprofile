@@ -1,0 +1,39 @@
+# dbprofile — BigQuery config for the Carrot project
+# Auth via Application Default Credentials (ADC). No credentials_path needed
+# here; dbprofile's BigQueryConnector falls back to ADC when the field is
+# omitted. Refresh ADC if it expires:
+#   gcloud auth application-default login
+#
+# Run with cost preview first:
+#   dbprofile run --config examples/config_carrot.yaml --dry-run
+# Then for real:
+#   dbprofile run --config examples/config_carrot.yaml \
+#                 --project-dir <your-carrot-project-dir>
+
+connection:
+  dialect: bigquery
+  project: carrot-500605             # billing project (your GCP project)
+  # credentials_path omitted → uses ADC
+
+scope:
+  # source project defaults to the billing project — omit unless profiling
+  # cross-project data like bigquery-public-data
+  dataset: carrot
+  # tables omitted → discover all tables in the dataset
+  exclude_tables: []
+
+checks:
+  enabled: [all]
+  disabled: []
+  sample_rate: 1.0                   # 100% — full scan; --dry-run first to see cost
+
+report:
+  output: ./reports/carrot_profile.html
+  include: [tables, charts]
+  thresholds:
+    null_pct_warn: 5
+    null_pct_critical: 20
+    duplicate_pct_warn: 0.001
+    duplicate_pct_critical: 0.01
+    outlier_pct_warn: 1
+    outlier_pct_critical: 5
