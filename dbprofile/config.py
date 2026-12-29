@@ -285,12 +285,29 @@ class NotebookConfig(BaseModel):
     sections: NotebookSectionsConfig = NotebookSectionsConfig()
 
 
+# Excel allows 1,048,576 rows per sheet; one is the header.
+EXCEL_MAX_DATA_ROWS = 1_048_575
+
+
+class ExtractConfig(BaseModel):
+    """Settings for `dbprofile extract` (SELECT TOP X from every table in scope)."""
+    rows: int = 100                    # rows to pull per table
+
+    @field_validator("rows")
+    @classmethod
+    def validate_rows(cls, v: int) -> int:
+        if not 1 <= v <= EXCEL_MAX_DATA_ROWS:
+            raise ValueError(f"extract.rows must be between 1 and {EXCEL_MAX_DATA_ROWS:,}")
+        return v
+
+
 class ProfileConfig(BaseModel):
     connection: ConnectionConfig
     scope: ScopeConfig
     checks: ChecksConfig = ChecksConfig()
     report: ReportConfig = ReportConfig()
     notebook: NotebookConfig = NotebookConfig()
+    extract: ExtractConfig = ExtractConfig()
 
 
 # ---------------------------------------------------------------------------
