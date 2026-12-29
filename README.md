@@ -233,6 +233,21 @@ dbprofile notebook --config examples/config_dev.yaml --project-dir /tmp/dev_proj
 
 No cloud credentials needed. Good for testing template or check changes.
 
+### 14. Sample the first N rows of every table into Excel
+
+```bash
+dbprofile extract --config examples/config_dataexpert_snowflake.yaml \
+  --project-dir ~/automagical/bootcamp_ai_engr/capstone_cbb
+```
+
+Runs `SELECT * ... LIMIT N` on every table in `scope:` — no quality checks. Writes **one workbook per schema, one tab per table** into `<project-dir>/dq_eda/`. Set N in the YAML (`extract: rows: 100`, default 100) or override with `--rows`.
+
+Notes:
+- `LIMIT` returns *arbitrary* rows, not the "top" by any column — the same table can give different rows on different runs.
+- Views are skipped (only base tables are listed, same as `run`).
+- Tab names are cut to Excel's 31-character limit; colliding names get `_2`, `_3`.
+- Timezone-aware timestamps are converted to UTC; integers over 15 digits are written as text so Excel doesn't round them.
+
 ---
 
 ## Output File Naming Convention
@@ -242,6 +257,7 @@ No cloud credentials needed. Good for testing template or check changes.
 | HTML report | `{connector}_{db}_{schema}_{date}.html` | `snowflake_analytics_dbt_malex_marts_20260430.html` |
 | JSON snapshot | `{connector}_{db}_{schema}_{date}.json` | `snowflake_analytics_dbt_malex_marts_20260430.json` |
 | Excel workbook | `{connector}_{db}_{schema}_{date}.xlsx` | `snowflake_analytics_dbt_malex_marts_20260430.xlsx` |
+| Table sample | `sample_{connector}_{db}_{schema}_{date}.xlsx` | `sample_snowflake_bootcamp_student_malex_cbb_marts_20260430.xlsx` |
 | EDA notebook | `eda_{table}_{date}.ipynb` | `eda_fct_trips_20260430.ipynb` |
 | Helper files | fixed names (no date) | `eda_helpers.py`, `eda_profile.py`, `eda_helpers_call_templates.py` |
 
@@ -387,6 +403,12 @@ dbprofile html           Rebuild HTML from saved JSON (no database needed)
   -c, --config           Path to YAML config (required)
   -p, --project-dir      Project folder
   -o, --output           Override HTML output path
+
+dbprofile extract        Pull the first N rows of every table into Excel (one workbook per schema)
+  -c, --config           Path to YAML config file (required)
+  -p, --project-dir      Project folder. Outputs go to <project-dir>/dq_eda/.
+                         Falls back to ./reports/ when omitted.
+  -n, --rows             Rows per table (overrides extract.rows in the YAML)
 
 dbprofile compare        Compare two profiling runs (coming soon)
 ```

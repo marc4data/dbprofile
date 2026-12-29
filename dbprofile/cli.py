@@ -488,6 +488,62 @@ def _columns_from_results(
 
 
 @main.command()
+@click.option("--config", "-c", required=True, type=click.Path(exists=True),
+              help="Path to YAML config file.")
+@click.option("--project-dir", "-p", default=None, type=click.Path(),
+              help="Project folder. Workbooks land in <project-dir>/dq_eda/. "
+                   "Omit to fall back to ./reports/.")
+@click.option("--rows", "-n", default=None, type=click.IntRange(min=1),
+              help="Rows to pull per table. Overrides extract.rows in the YAML.")
+@click.option("--verbose", "-v", is_flag=True, default=False,
+              help="Enable debug logging.")
+def extract(config: str, project_dir: str | None, rows: int | None, verbose: bool) -> None:
+    """Pull the first N rows of every table in scope into Excel.
+
+    Uses the same `scope:` block as `run`. Writes one workbook per schema,
+    one tab per table:
+    sample_<dialect>_<database>_<schema>_<YYYYMMDD>.xlsx
+    """
+    _setup_logging(verbose)
+
+    from dbprofile.config import EXCEL_MAX_DATA_ROWS, load_config
+    from dbprofile.connectors.base import get_connector
+    from dbprofile.extract import sample_tables, write_extract_workbooks
+
+    cfg = load_config(config)
+    if rows is not None:
+        if rows > EXCEL_MAX_DATA_ROWS:
+            raise click.BadParameter(
+                f"must be at most {EXCEL_MAX_DATA_ROWS:,} (Excel's row limit)",
+                param_hint="--rows",
+            )
+        cfg.extract.rows = rows
+
+    connector = get_connector(cfg)
+    run_at = datetime.utcnow()
+    try:
+        samples = sample_tables(cfg, connector, cfg.extract.rows)
+    finally:
+        connector.close()
+
+    if not samples:
+        return
+
+    out_dir = resolve_output_dir(project_dir)
+    paths = write_extract_workbooks(samples, cfg, out_dir, run_at)
+    console.print()
+    for path in paths:
+        console.print(f"[bold green]Excel workbook:[/bold green] {path}")
+
+    failed = [s for s in samples if s.error]
+    if failed:
+        console.print(f"\n[red]{len(failed)} table(s) could not be extracted:[/red]")
+        for s in failed:
+            console.print(f"  {s.schema}.{s.table}: {s.error}")
+        sys.exit(1)
+
+
+@main.command()
 @click.argument("baseline_json", type=click.Path(exists=True))
 @click.argument("current_json", type=click.Path(exists=True))
 @click.option("--output", "-o", default="diff_report.html")

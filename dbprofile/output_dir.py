@@ -93,3 +93,26 @@ def run_stem(cfg) -> str:
         parts.append("_".join(schemas))
     stem = "_".join(p.lower() for p in parts if p)
     return re.sub(r"[^a-z0-9_]+", "_", stem).strip("_")
+
+
+def extract_stem(cfg, schema: str) -> str:
+    """Per-schema filename stem for `dbprofile extract` (no date, no prefix).
+
+    Format: <dialect>_<database>_<schema>
+    Example: snowflake_bootcamp_student_malex_cbb_marts
+
+    The database part names the connection target, so two warehouses that
+    share a schema name do not produce the same filename. For file-based
+    dialects (DuckDB/SQLite) it falls back to the database file's stem.
+    """
+    conn = cfg.connection
+    db = (
+        cfg.scope.database
+        or cfg.scope.project
+        or conn.project
+        or conn.database
+        or (Path(conn.database_path).stem if conn.database_path else "")
+    )
+    parts = [conn.dialect or "db", db, schema]
+    stem = "_".join(p.lower() for p in parts if p)
+    return re.sub(r"[^a-z0-9_]+", "_", stem).strip("_")

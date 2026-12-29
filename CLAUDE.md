@@ -52,6 +52,12 @@ dbprofile excel --json <dir>/dq_eda/<file>.json \
   --project-dir ~/projects/portfolio_nyc_tlc
 ```
 
+```bash
+# Sample the first N rows (extract.rows in the YAML) of every table → Excel per schema
+dbprofile extract --config examples/config_dataexpert_snowflake.yaml \
+  --project-dir ~/automagical/bootcamp_ai_engr/capstone_cbb
+```
+
 Output files auto-name from the data source + date — e.g.
 `snowflake_analytics_dbt_malex_marts_20260418.html`. With `--project-dir`,
 they land in `<project-dir>/dq_eda/`. Without it, they fall back to
@@ -66,6 +72,7 @@ dbprofile/
   cli.py                  # Click CLI — entry point, --config, --export-json, --export-excel
   config.py               # YAML loader, Pydantic models, ${ENV_VAR} resolution
   orchestrator.py          # Discovers tables/columns, fans out checks, collects results
+  extract.py              # `dbprofile extract` — SELECT first N rows per table → one Excel per schema
   connectors/
     base.py               # BaseConnector ABC + Snowflake/BigQuery/Postgres/DuckDB/SQLite implementations
   checks/

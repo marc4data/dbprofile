@@ -72,16 +72,15 @@ def resolve_columns(
     return all_columns
 
 
-def run_profile(
+def discover_work(
     config: ProfileConfig,
     connector: BaseConnector,
-    dry_run: bool = False,
-) -> list[CheckResult]:
-    """Main entry point — discover tables, run all checks, return results."""
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Resolve the schemas and (schema, table) pairs that `scope:` selects.
 
-    checks = resolve_checks(config)
-    results: list[CheckResult] = []
-
+    Shared by `dbprofile run` and `dbprofile extract` so one YAML scope drives
+    both. Explicit config wins; otherwise schemas/tables are discovered.
+    """
     # Resolve schema list — explicit config wins, otherwise discover from connector
     if config.scope.dataset:
         # BigQuery: single dataset
@@ -111,6 +110,21 @@ def run_profile(
                         work.append((schema, table))
             except Exception as exc:
                 console.print(f"[red]Could not list tables in {schema}: {exc}[/red]")
+
+    return schemas, work
+
+
+def run_profile(
+    config: ProfileConfig,
+    connector: BaseConnector,
+    dry_run: bool = False,
+) -> list[CheckResult]:
+    """Main entry point — discover tables, run all checks, return results."""
+
+    checks = resolve_checks(config)
+    results: list[CheckResult] = []
+
+    schemas, work = discover_work(config, connector)
 
     if not work:
         console.print("[yellow]No tables found. Check your scope config.[/yellow]")
