@@ -12,14 +12,16 @@ connection:
   role: "${SNOWFLAKE_ROLE}"
 
 scope:
-  database: dataexpert_student                # TODO: bootcamp database name
-  schemas: [festival_booking, festival_cashless, festival_ticketing]
+  # database: dataexpert_student                # TODO: bootcamp database name
+  # schemas: [festival_booking, festival_cashless, festival_ticketing]
+  database: bootcamp                # TODO: bootcamp database name
+  schemas: [student_malex_cbb_marts, student_malex_cbb__ops, student_malex_cbb_raw, student_malex_cbb_snap, student_malex_social_p]
   exclude_tables: []
 
 checks:
   enabled: [all]
   disabled: []
-  sample_rate: 1                    # 0 to 1 (1.0=100%º 
+  sample_rate: .25                    # 0 to 1 (1.0=100%º 
 
 report:
   output: ./reports/dataexpert_profile.html
@@ -39,3 +41,7 @@ notebook:
       enabled: false
       max_subsections: 15                        # cap; rest go into a summary table
       skip_checks: [frequency_distribution]      # the noisy generic-handler ones
+
+# Used by `dbprofile extract` only (SELECT first N rows of every table in scope).
+extract:
+  rows: 100                            # rows per table; override with --rows
